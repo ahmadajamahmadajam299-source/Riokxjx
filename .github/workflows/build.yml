@@ -1,0 +1,53 @@
+name: Build
+on:
+  workflow_dispatch:
+  push:
+    paths: ["rio-meteor.zip"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack project
+        run: unzip -q -o rio-meteor.zip -d project
+      - name: Fetch 3D engine (three.js r149)
+        run: |
+          curl -fL -o project/app/src/main/assets/three.min.js https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js
+          test $(stat -c%s project/app/src/main/assets/three.min.js) -gt 200000
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+      - name: Signing key
+        run: |
+          mkdir -p signing
+          if [ ! -f signing/rio.jks ]; then
+            keytool -genkeypair -keystore signing/rio.jks -alias rio -keyalg RSA -keysize 2048 \
+              -validity 36500 -storepass riometeor -keypass riometeor -dname "CN=Rio Meteor"
+          fi
+          cp signing/rio.jks project/rio.jks
+          printf "storeFile=rio.jks\nstorePassword=riometeor\nkeyAlias=rio\nkeyPassword=riometeor\n" > project/keystore.properties
+      - name: Keep signing key in the private repo
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add signing/rio.jks
+          git diff --cached --quiet || (git commit -m "Add signing key" && git push)
+      - name: Build APK
+        working-directory: project
+        run: gradle assembleRelease --no-daemon --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rio-meteor-apk
+          path: project/app/build/outputs/apk/release/app-release.apk
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v0.1-${{ github.run_number }}" project/app/build/outputs/apk/release/app-release.apk \
+            --title "Rio Meteor v0.1-${{ github.run_number }}" --notes "First playable build"
